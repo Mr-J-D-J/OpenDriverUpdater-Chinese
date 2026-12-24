@@ -1,0 +1,928 @@
+diff --git a/src/OpenDriverUpdater.App/MainWindow.xaml b/src/OpenDriverUpdater.App/MainWindow.xaml
+index 736076b..2847d7f 100644
+--- a/src/OpenDriverUpdater.App/MainWindow.xaml
++++ b/src/OpenDriverUpdater.App/MainWindow.xaml
+@@ -17,18 +17,18 @@
+             SelectionChanged="NavView_SelectionChanged">
+ 
+             <muxc:NavigationView.MenuItems>
+-                <muxc:NavigationViewItem x:Name="DevicesNavItem" Content="Devices" Tag="Devices" Icon="ViewAll" />
+-                <muxc:NavigationViewItem Content="Software" Tag="Software">
++                <muxc:NavigationViewItem x:Name="DevicesNavItem" x:Uid="Nav_Devices" Content="Devices" Tag="Devices" Icon="ViewAll" />
++                <muxc:NavigationViewItem x:Uid="Nav_Software" Content="Software" Tag="Software">
+                     <muxc:NavigationViewItem.Icon>
+                         <FontIcon Glyph="&#xE7B8;" />
+                     </muxc:NavigationViewItem.Icon>
+                 </muxc:NavigationViewItem>
+-                <muxc:NavigationViewItem Content="Registry" Tag="Registry">
++                <muxc:NavigationViewItem x:Uid="Nav_Registry" Content="Registry" Tag="Registry">
+                     <muxc:NavigationViewItem.Icon>
+                         <FontIcon Glyph="&#xE9D9;" />
+                     </muxc:NavigationViewItem.Icon>
+                 </muxc:NavigationViewItem>
+-                <muxc:NavigationViewItem Content="Logs" Tag="Logs" Icon="List" />
++                <muxc:NavigationViewItem x:Uid="Nav_Logs" Content="Logs" Tag="Logs" Icon="List" />
+             </muxc:NavigationView.MenuItems>
+ 
+             <Frame x:Name="ContentFrame" Background="{StaticResource SurfaceBrush}" />
+diff --git a/src/OpenDriverUpdater.App/OpenDriverUpdater.App.csproj b/src/OpenDriverUpdater.App/OpenDriverUpdater.App.csproj
+index d696224..cc9f5b8 100644
+--- a/src/OpenDriverUpdater.App/OpenDriverUpdater.App.csproj
++++ b/src/OpenDriverUpdater.App/OpenDriverUpdater.App.csproj
+@@ -17,6 +17,8 @@
+     <SelfContained>true</SelfContained>
+     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+     <EnableMsixTooling>true</EnableMsixTooling>
++    <DefaultLanguage>en-US</DefaultLanguage>
++    <NeutralLanguage>en-US</NeutralLanguage>
+ 	 <ApplicationManifest>app.manifest</ApplicationManifest>
+   </PropertyGroup>
+  
+diff --git a/src/OpenDriverUpdater.App/ViewModels/DeviceItemViewModel.cs b/src/OpenDriverUpdater.App/ViewModels/DeviceItemViewModel.cs
+index d905c4b..aaf2c7e 100644
+--- a/src/OpenDriverUpdater.App/ViewModels/DeviceItemViewModel.cs
++++ b/src/OpenDriverUpdater.App/ViewModels/DeviceItemViewModel.cs
+@@ -1,5 +1,6 @@
+ using System.ComponentModel;
+ using CommunityToolkit.Mvvm.ComponentModel;
++using OpenDriverUpdater.App.Localization;
+ using OpenDriverUpdater.Core.Models;
+ using OpenDriverUpdater.Core.Services;
+ 
+@@ -48,35 +49,42 @@ public partial class DeviceItemViewModel : ObservableObject
+     /// <summary>An update was found and has not been installed yet.</summary>
+     public bool NeedsUpdate => Update is { IsCompleted: false };
+ 
+-    public string UpdateStatusText => !IsChecked
++    /// <summary>Localized device class shown under the device name.</summary>
++    public string ClassText => Loc.Get($"DeviceClass_{Device.Class}");
++
++    /// <summary>Resource key for the current update status (empty while not checked).</summary>
++    public string UpdateStatusKey => !IsChecked
+         ? string.Empty
+         : Update switch
+         {
+-            { IsCompleted: true, Status: "Restart Required" } => "Restart required",
+-            { IsCompleted: true } => "Up to date",
+-            not null => "Needs updating",
++            { IsCompleted: true, RestartRequired: true } => "Devices_StatusRestartRequired",
++            { IsCompleted: true } => "Common_StatusUpToDate",
++            not null => "Common_StatusNeedsUpdating",
+             null => CheckOutcome switch
+             {
+-                DeviceCheckOutcome.UpToDate => "Up to date",
+-                DeviceCheckOutcome.Skipped => "Windows Update",
+-                _ => "Not tracked",
++                DeviceCheckOutcome.UpToDate => "Common_StatusUpToDate",
++                DeviceCheckOutcome.Skipped => "Devices_StatusWindowsUpdate",
++                _ => "Common_StatusNotTracked",
+             },
+         };
+ 
+-    public string UpdateStatusBrush => UpdateStatusText switch
++    public string UpdateStatusText => UpdateStatusKey.Length == 0
++        ? string.Empty
++        : Loc.Get(UpdateStatusKey);
++
++    public string UpdateStatusBrush => UpdateStatusKey switch
+     {
+-        "Needs updating" => "WarningBrush",
+-        "Restart required" => "WarningBrush",
+-        "Up to date" => "SuccessBrush",
++        "Common_StatusNeedsUpdating" or "Devices_StatusRestartRequired" => "WarningBrush",
++        "Common_StatusUpToDate" => "SuccessBrush",
+         _ => "TextBrush",
+     };
+ 
+-    public string UpdateStatusTooltip => UpdateStatusText switch
++    public string UpdateStatusTooltip => UpdateStatusKey switch
+     {
+-        "Windows Update" => "System or inbox Microsoft driver — managed by Windows Update.",
+-        "Not tracked" => CheckOutcome == DeviceCheckOutcome.UntrustedOnly
+-            ? "Candidate drivers were found, but none matched this device's exact hardware IDs."
+-            : "No driver candidates were found for this device in the configured sources, so its update status is unknown.",
++        "Devices_StatusWindowsUpdate" => Loc.Get("Devices_StatusWindowsUpdateTooltip"),
++        "Common_StatusNotTracked" => CheckOutcome == DeviceCheckOutcome.UntrustedOnly
++            ? Loc.Get("Devices_StatusUntrustedTooltip")
++            : Loc.Get("Devices_StatusUnknownTooltip"),
+         _ => UpdateStatusText,
+     };
+ 
+@@ -97,7 +105,7 @@ public partial class DeviceItemViewModel : ObservableObject
+         if (e.PropertyName == nameof(RecommendationViewModel.IsBusy))
+             BusyChanged?.Invoke(this, EventArgs.Empty);
+ 
+-        if (e.PropertyName is nameof(RecommendationViewModel.IsCompleted) or nameof(RecommendationViewModel.Status))
++        if (e.PropertyName is nameof(RecommendationViewModel.IsCompleted) or nameof(RecommendationViewModel.Status) or nameof(RecommendationViewModel.RestartRequired))
+         {
+             OnPropertyChanged(nameof(NeedsUpdate));
+             OnPropertyChanged(nameof(UpdateStatusText));
+diff --git a/src/OpenDriverUpdater.App/ViewModels/DevicesViewModel.cs b/src/OpenDriverUpdater.App/ViewModels/DevicesViewModel.cs
+index 2bff244..1650b6b 100644
+--- a/src/OpenDriverUpdater.App/ViewModels/DevicesViewModel.cs
++++ b/src/OpenDriverUpdater.App/ViewModels/DevicesViewModel.cs
+@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
+ using System.Linq;
+ using CommunityToolkit.Mvvm.ComponentModel;
+ using CommunityToolkit.Mvvm.Input;
++using OpenDriverUpdater.App.Localization;
+ using OpenDriverUpdater.Core.Enums;
+ using OpenDriverUpdater.Core.Models;
+ using OpenDriverUpdater.Core.Services;
+@@ -57,7 +58,9 @@ public partial class DevicesViewModel : ObservableObject
+     /// <summary>Shown after "Check for Updates" finds at least one update.</summary>
+     public bool ShowUpdateAll => !IsUpdatingAll && PendingUpdateCount > 0;
+ 
+-    public string UpdateAllText => $"Update All ({PendingUpdateCount})";
++    public string UpdateAllText => Loc.Format("Devices_UpdateAllCount", PendingUpdateCount);
++
++    public string StopTooltip => Loc.Get("Common_StopTooltip");
+ 
+     private void OnItemBusyChanged(object? sender, EventArgs e)
+     {
+@@ -95,7 +98,8 @@ public partial class DevicesViewModel : ObservableObject
+         int installed = 0, restart = 0, failed = 0, processed = 0;
+         try
+         {
+-            App.DiscordPresence.SetPresence($"Installing {queue.Count} driver updates", "Update All");
++            App.DiscordPresence.SetPresence(
++                Loc.Format("Devices_DiscordInstalling", queue.Count), Loc.Get("Common_PresenceUpdateAll"));
+ 
+             foreach (var item in queue)
+             {
+@@ -106,14 +110,14 @@ public partial class DevicesViewModel : ObservableObject
+                 if (update is null || update.IsCompleted || update.IsBusy) { processed++; continue; }
+ 
+                 processed++;
+-                StatusMessage = $"Updating {processed} of {queue.Count}: {item.Device.Name}...";
++                StatusMessage = Loc.Format("Devices_StatusUpdatingItem", processed, queue.Count, item.Device.Name);
+ 
+                 await update.InstallCommand.ExecuteAsync(null);
+ 
+                 if (update.IsCompleted)
+                 {
+                     installed++;
+-                    if (update.Status == "Restart Required") restart++;
++                    if (update.RestartRequired) restart++;
+                 }
+                 else
+                 {
+@@ -136,12 +140,13 @@ public partial class DevicesViewModel : ObservableObject
+         }
+ 
+         var skipped = queue.Count - processed;
+-        var summary = $"Installed {installed} of {queue.Count} driver update{(queue.Count == 1 ? "" : "s")}.";
+-        if (failed > 0) summary += $" {failed} failed (see the tile for details).";
+-        if (skipped > 0) summary += $" {skipped} skipped because you pressed Stop.";
+-        if (restart > 0) summary += " Restart your PC to finish installing.";
++        var summary = Loc.Format("Devices_StatusBatchSummary", installed, queue.Count);
++        if (failed > 0) summary += " " + Loc.Format("Common_StatusBatchFailed", failed);
++        if (skipped > 0) summary += " " + Loc.Format("Common_StatusBatchSkipped", skipped);
++        if (restart > 0) summary += " " + Loc.Get("Devices_StatusBatchRestart");
+         StatusMessage = summary;
+-        App.DiscordPresence.SetPresence($"{installed} drivers updated", "Ready");
++        App.DiscordPresence.SetPresence(
++            Loc.Format("Devices_DiscordUpdated", installed), Loc.Get("Common_PresenceReady"));
+     }
+ 
+     [RelayCommand]
+@@ -149,7 +154,7 @@ public partial class DevicesViewModel : ObservableObject
+     {
+         if (!IsUpdatingAll) return;
+         _stopRequested = true;
+-        StatusMessage = "Stopping after the current update finishes...";
++        StatusMessage = Loc.Get("Common_Stopping");
+     }
+ 
+     [RelayCommand(CanExecute = nameof(CanRun))]
+@@ -158,13 +163,13 @@ public partial class DevicesViewModel : ObservableObject
+         try
+         {
+             IsLoading = true;
+-            StatusMessage = "Scanning devices...";
++            StatusMessage = Loc.Get("Devices_StatusScanning");
+             await ScanIntoListAsync();
+-            StatusMessage = $"{Devices.Count} devices found. Click \"Check for Updates\" to look for newer drivers.";
++            StatusMessage = Loc.Format("Devices_StatusFound", Devices.Count);
+         }
+         catch (Exception ex)
+         {
+-            StatusMessage = $"Device scan failed: {ex.Message}";
++            StatusMessage = Loc.Format("Devices_StatusScanFailed", ex.Message);
+             App.Logger.Error("Device refresh failed", ex);
+         }
+         finally
+@@ -183,12 +188,13 @@ public partial class DevicesViewModel : ObservableObject
+ 
+             if (Devices.Count == 0)
+             {
+-                StatusMessage = "Scanning devices...";
++                StatusMessage = Loc.Get("Devices_StatusScanning");
+                 await ScanIntoListAsync();
+             }
+ 
+-            StatusMessage = "Checking for updates... this can take a few minutes.";
+-            App.DiscordPresence.SetPresence("Checking for updates...", "Microsoft Update Catalog");
++            StatusMessage = Loc.Get("Devices_StatusChecking");
++            App.DiscordPresence.SetPresence(
++                Loc.Get("Devices_StatusChecking"), Loc.Get("Common_PresenceMicrosoftUpdateCatalog"));
+ 
+             var devices = Devices.Select(d => d.Device).ToList();
+             var results = await App.Resolver.ResolveAsync(devices);
+@@ -225,18 +231,23 @@ public partial class DevicesViewModel : ObservableObject
+                 Devices.Add(item);
+ 
+             var count = byDevice.Count;
+-            var untracked = Devices.Count(d => d.UpdateStatusText == "Not tracked");
++            var untracked = Devices.Count(d => d.UpdateStatusKey == "Common_StatusNotTracked");
+             var summary = count == 0
+-                ? "All tracked devices are up to date."
+-                : $"{count} device{(count == 1 ? "" : "s")} need{(count == 1 ? "s" : "")} updating.";
++                ? Loc.Get("Devices_StatusAllUpToDate")
++                : count == 1
++                    ? Loc.Format("Devices_StatusUpdatesFoundOne", count)
++                    : Loc.Format("Devices_StatusUpdatesFoundMany", count);
+             if (untracked > 0)
+-                summary += $" {untracked} device{(untracked == 1 ? " has" : "s have")} no tracked driver source.";
++                summary += " " + (untracked == 1
++                    ? Loc.Format("Devices_StatusUntrackedOne", untracked)
++                    : Loc.Format("Devices_StatusUntrackedMany", untracked));
+             StatusMessage = summary;
+-            App.DiscordPresence.SetPresence($"{count} updates found", "Ready to install");
++            App.DiscordPresence.SetPresence(
++                Loc.Format("Devices_DiscordUpdatesFound", count), Loc.Get("Devices_DiscordReadyToInstall"));
+         }
+         catch (Exception ex)
+         {
+-            StatusMessage = $"Update check failed: {ex.Message}";
++            StatusMessage = Loc.Format("Common_StatusUpdateCheckFailed", ex.Message);
+             App.Logger.Error("Update check failed", ex);
+         }
+         finally
+@@ -251,7 +262,7 @@ public partial class DevicesViewModel : ObservableObject
+         foreach (var old in Devices)
+             old.BusyChanged -= OnItemBusyChanged;
+         Devices.Clear();
+-        App.DiscordPresence.SetPresence("Scanning hardware...", "OpenDriverUpdater");
++        App.DiscordPresence.SetPresence(Loc.Get("Devices_DiscordScanning"), "OpenDriverUpdater");
+ 
+         var devices = await App.Scanner.ScanAsync();
+         var ordered = devices.OrderByDescending(GetPriority).ThenBy(d => d.Class).ThenBy(d => d.Name).ToList();
+@@ -262,7 +273,8 @@ public partial class DevicesViewModel : ObservableObject
+             Devices.Add(item);
+         }
+ 
+-        App.DiscordPresence.SetPresence($"{devices.Count} devices found", "Ready");
++        App.DiscordPresence.SetPresence(
++            Loc.Format("Devices_DiscordFound", devices.Count), Loc.Get("Common_PresenceReady"));
+     }
+ 
+     private static int GetPriority(DeviceInfo d)
+diff --git a/src/OpenDriverUpdater.App/ViewModels/LogsViewModel.cs b/src/OpenDriverUpdater.App/ViewModels/LogsViewModel.cs
+index 849e909..73f5d93 100644
+--- a/src/OpenDriverUpdater.App/ViewModels/LogsViewModel.cs
++++ b/src/OpenDriverUpdater.App/ViewModels/LogsViewModel.cs
+@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
+ using System.Diagnostics;
+ using CommunityToolkit.Mvvm.ComponentModel;
+ using CommunityToolkit.Mvvm.Input;
++using OpenDriverUpdater.App.Localization;
+ 
+ namespace OpenDriverUpdater.App.ViewModels;
+ 
+@@ -51,7 +52,7 @@ public partial class LogsViewModel : ObservableObject
+         }
+         catch (Exception ex)
+         {
+-            LogEntries.Add($"Error loading logs: {ex.Message}");
++            LogEntries.Add(Loc.Format("Logs_StatusLoadError", ex.Message));
+         }
+     }
+ 
+diff --git a/src/OpenDriverUpdater.App/ViewModels/RecommendationViewModel.cs b/src/OpenDriverUpdater.App/ViewModels/RecommendationViewModel.cs
+index 9f7bca2..06b596e 100644
+--- a/src/OpenDriverUpdater.App/ViewModels/RecommendationViewModel.cs
++++ b/src/OpenDriverUpdater.App/ViewModels/RecommendationViewModel.cs
+@@ -1,5 +1,6 @@
+ using CommunityToolkit.Mvvm.ComponentModel;
+ using CommunityToolkit.Mvvm.Input;
++using OpenDriverUpdater.App.Localization;
+ using OpenDriverUpdater.Core.Models;
+ 
+ namespace OpenDriverUpdater.App.ViewModels;
+@@ -24,6 +25,9 @@ public partial class RecommendationViewModel : ObservableObject
+     [NotifyCanExecuteChangedFor(nameof(InstallCommand))]
+     private bool _isCompleted;
+ 
++    [ObservableProperty]
++    private bool _restartRequired;
++
+     /// <summary>
+     /// Set while "Update All" is running, so this tile's own Install button
+     /// can't start a second install alongside the batch.
+@@ -61,7 +65,7 @@ public partial class RecommendationViewModel : ObservableObject
+             //    yedek adayları dene (Catalog'da indirilemeyen kopyalar var).
+             if (string.IsNullOrEmpty(candidate.DownloadUrl))
+             {
+-                Status = "Resolving download...";
++                Status = Loc.Get("Recommendation_ResolvingDownload");
+                 foreach (var attempt in new[] { candidate }.Concat(_recommendation.Alternates))
+                 {
+                     if (string.IsNullOrEmpty(attempt.SourceReference))
+@@ -83,13 +87,13 @@ public partial class RecommendationViewModel : ObservableObject
+ 
+             if (string.IsNullOrEmpty(candidate.DownloadUrl))
+             {
+-                Status = "Failed: No downloadable file for this driver";
++                Status = Loc.Get("Recommendation_NoFile");
+                 HasError = true;
+                 return;
+             }
+ 
+             // 1. Download
+-            Status = "Downloading...";
++            Status = Loc.Get("Recommendation_Downloading");
+             var downloadDir = Path.Combine(
+                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                 "OpenDriverUpdater", "downloads");
+@@ -98,33 +102,36 @@ public partial class RecommendationViewModel : ObservableObject
+             var package = await App.DownloadManager.DownloadAsync(candidate, downloadDir, progressHandler);
+ 
+             // System safety: create restore point
+-            Status = "Preparing system safety...";
++            Status = Loc.Get("Recommendation_PreparingSafety");
+             var safety = new OpenDriverUpdater.Infrastructure.Safety.SystemSafetyService(App.Logger);
+             var restoreOk = await safety.CreateRestorePointAsync(
+-                $"OpenDriverUpdater driver update {candidate.Version}", default);
++                Loc.Format("Recommendation_RestorePointDescription", candidate.Version), default);
+             if (!restoreOk)
+                 App.Logger.Warn("Continuing without a new restore point (Windows allows one per 24h by default)");
+ 
+             // 2. Install
+-            Status = "Installing...";
++            Status = Loc.Get("Recommendation_Installing");
+             Progress = 0; // Reset for install phase
+             var installProgress = new Progress<double>(p => Progress = p * 100);
+             var result = await App.Installer.InstallAsync(package, installProgress);
+ 
+             if (result.Success)
+             {
+-                Status = result.RequiresRestart ? "Restart Required" : "Completed";
++                RestartRequired = result.RequiresRestart;
++                Status = result.RequiresRestart
++                    ? Loc.Get("Devices_StatusRestartRequired")
++                    : Loc.Get("Recommendation_Completed");
+                 IsCompleted = true;
+             }
+             else
+             {
+-                Status = $"Error: {result.Message}";
++                Status = Loc.Format("Recommendation_Error", result.Message);
+                 HasError = true;
+             }
+         }
+         catch (Exception ex)
+         {
+-            Status = $"Failed: {ex.Message}";
++            Status = Loc.Format("Common_StatusFailed", ex.Message);
+             HasError = true;
+             App.Logger.Error("Update orchestration failed", ex);
+         }
+diff --git a/src/OpenDriverUpdater.App/ViewModels/RegistryFindingViewModel.cs b/src/OpenDriverUpdater.App/ViewModels/RegistryFindingViewModel.cs
+index 2a3f592..185e49b 100644
+--- a/src/OpenDriverUpdater.App/ViewModels/RegistryFindingViewModel.cs
++++ b/src/OpenDriverUpdater.App/ViewModels/RegistryFindingViewModel.cs
+@@ -1,6 +1,7 @@
+ using System.Diagnostics;
+ using CommunityToolkit.Mvvm.ComponentModel;
+ using CommunityToolkit.Mvvm.Input;
++using OpenDriverUpdater.App.Localization;
+ using OpenDriverUpdater.Core.Enums;
+ using OpenDriverUpdater.Core.Models;
+ using Windows.ApplicationModel.DataTransfer;
+@@ -28,9 +29,9 @@ public partial class RegistryFindingViewModel : ObservableObject
+     public string KindText => Finding.Kind switch
+     {
+         RegistryFindingKind.StartupEntry => Finding.Entry.IsDisabled
+-            ? "Startup program · already turned off"
+-            : "Startup program",
+-        _ => "Installed program · uninstaller missing",
++            ? Loc.Get("Registry_KindStartupDisabled")
++            : Loc.Get("Registry_KindStartup"),
++        _ => Loc.Get("Registry_KindInstalledMissing"),
+     };
+ 
+     public string Glyph => Finding.Kind == RegistryFindingKind.StartupEntry ? "" : "";
+@@ -40,17 +41,17 @@ public partial class RegistryFindingViewModel : ObservableObject
+     public string ValueText => $"{Finding.Entry.ValueName} = {Finding.Entry.Command}";
+ 
+     public string SettingsButtonText => Finding.Kind == RegistryFindingKind.StartupEntry
+-        ? "Open Startup apps"
+-        : "Open Installed apps";
++        ? Loc.Get("Registry_OpenStartupApps")
++        : Loc.Get("Registry_OpenInstalledApps");
+ 
+     public string Advice => Finding.Kind switch
+     {
+         RegistryFindingKind.StartupEntry when Finding.Entry.IsDisabled =>
+-            "Already turned off, so it does nothing at sign-in. It's safe to leave as is.",
++            Loc.Get("Registry_AdviceStartupDisabled"),
+         RegistryFindingKind.StartupEntry =>
+-            "Windows tries to start this at sign-in and fails. Turn it off in Settings > Apps > Startup (or Task Manager > Startup apps). If you reinstall the program, it may start working again.",
++            Loc.Get("Registry_AdviceStartup"),
+         _ =>
+-            "This program's uninstaller is gone, so uninstalling it from Settings may fail. Try reinstalling the program and then uninstalling it, or use Microsoft's \"Program Install and Uninstall\" troubleshooter.",
++            Loc.Get("Registry_AdviceInstalledMissing"),
+     };
+ 
+     [RelayCommand]
+@@ -77,11 +78,11 @@ public partial class RegistryFindingViewModel : ObservableObject
+             var package = new DataPackage();
+             package.SetText(KeyPath);
+             Clipboard.SetContent(package);
+-            CopyFeedback = "Registry path copied";
++            CopyFeedback = Loc.Get("Registry_Copied");
+         }
+         catch (Exception ex)
+         {
+-            CopyFeedback = "Couldn't copy";
++            CopyFeedback = Loc.Get("Registry_CopyFailed");
+             global::OpenDriverUpdater.App.App.Logger.Error("Clipboard copy failed", ex);
+         }
+     }
+diff --git a/src/OpenDriverUpdater.App/ViewModels/RegistryViewModel.cs b/src/OpenDriverUpdater.App/ViewModels/RegistryViewModel.cs
+index 3a79927..491a8d8 100644
+--- a/src/OpenDriverUpdater.App/ViewModels/RegistryViewModel.cs
++++ b/src/OpenDriverUpdater.App/ViewModels/RegistryViewModel.cs
+@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
+ using System.Linq;
+ using CommunityToolkit.Mvvm.ComponentModel;
+ using CommunityToolkit.Mvvm.Input;
++using OpenDriverUpdater.App.Localization;
+ using OpenDriverUpdater.Core.Enums;
+ 
+ namespace OpenDriverUpdater.App.ViewModels;
+@@ -38,7 +39,7 @@ public partial class RegistryViewModel : ObservableObject
+         try
+         {
+             IsLoading = true;
+-            StatusMessage = "Reading startup and installed-program entries...";
++            StatusMessage = Loc.Get("Registry_StatusScanning");
+             Findings.Clear();
+ 
+             var result = await App.RegistryScanner.ScanAsync();
+@@ -52,14 +53,14 @@ public partial class RegistryViewModel : ObservableObject
+ 
+             var startup = result.Findings.Count(f => f.Kind == RegistryFindingKind.StartupEntry);
+             var programs = result.Findings.Count - startup;
+-            var checkedText = $"Checked {result.StartupEntriesChecked} startup entries and {result.ProgramsChecked} installed programs.";
++            var checkedText = Loc.Format("Registry_StatusChecked", result.StartupEntriesChecked, result.ProgramsChecked);
+             StatusMessage = result.Findings.Count == 0
+-                ? $"{checkedText} Nothing points to a missing file."
+-                : $"{checkedText} {startup} startup entr{(startup == 1 ? "y" : "ies")} and {programs} program{(programs == 1 ? "" : "s")} point to missing files.";
++                ? $"{checkedText} {Loc.Get("Registry_StatusNoMissing")}"
++                : $"{checkedText} {Loc.Format("Registry_StatusMissing", startup, programs)}";
+         }
+         catch (Exception ex)
+         {
+-            StatusMessage = $"Registry scan failed: {ex.Message}";
++            StatusMessage = Loc.Format("Registry_StatusScanFailed", ex.Message);
+             App.Logger.Error("Registry scan failed", ex);
+         }
+         finally
+diff --git a/src/OpenDriverUpdater.App/ViewModels/SoftwareItemViewModel.cs b/src/OpenDriverUpdater.App/ViewModels/SoftwareItemViewModel.cs
+index e20f329..7729889 100644
+--- a/src/OpenDriverUpdater.App/ViewModels/SoftwareItemViewModel.cs
++++ b/src/OpenDriverUpdater.App/ViewModels/SoftwareItemViewModel.cs
+@@ -1,5 +1,6 @@
+ using CommunityToolkit.Mvvm.ComponentModel;
+ using CommunityToolkit.Mvvm.Input;
++using OpenDriverUpdater.App.Localization;
+ using OpenDriverUpdater.Core.Models;
+ 
+ namespace OpenDriverUpdater.App.ViewModels;
+@@ -58,27 +59,32 @@ public partial class SoftwareItemViewModel : ObservableObject
+ 
+     public string SourceText => App.IsTracked ? App.Source! : "—";
+ 
+-    public string UpdateStatusText => !IsChecked
++    /// <summary>Resource key for the current update status (empty while not checked).</summary>
++    public string UpdateStatusKey => !IsChecked
+         ? string.Empty
+-        : IsCompleted ? "Up to date"
+-        : App.HasUpdate ? "Needs updating"
+-        : App.IsTracked ? "Up to date"
+-        : WingetTextUtil.IsMicrosoftMsix(App.Id) ? "Windows / Store"
+-        : WingetTextUtil.IsThirdPartyMsix(App.Id) ? "MSIX"
+-        : "Not tracked";
+-
+-    public string UpdateStatusBrush => UpdateStatusText switch
++        : IsCompleted ? "Common_StatusUpToDate"
++        : App.HasUpdate ? "Common_StatusNeedsUpdating"
++        : App.IsTracked ? "Common_StatusUpToDate"
++        : WingetTextUtil.IsMicrosoftMsix(App.Id) ? "Software_StatusWindowsStore"
++        : WingetTextUtil.IsThirdPartyMsix(App.Id) ? "Software_StatusMsix"
++        : "Common_StatusNotTracked";
++
++    public string UpdateStatusText => UpdateStatusKey.Length == 0
++        ? string.Empty
++        : Loc.Get(UpdateStatusKey);
++
++    public string UpdateStatusBrush => UpdateStatusKey switch
+     {
+-        "Needs updating" => "WarningBrush",
+-        "Up to date" => "SuccessBrush",
++        "Common_StatusNeedsUpdating" => "WarningBrush",
++        "Common_StatusUpToDate" => "SuccessBrush",
+         _ => "TextBrush",
+     };
+ 
+-    public string UpdateStatusTooltip => UpdateStatusText switch
++    public string UpdateStatusTooltip => UpdateStatusKey switch
+     {
+-        "Windows / Store" => "Windows or Microsoft Store package — updated through Microsoft Store or Windows Update.",
+-        "MSIX" => "Third-party MSIX package not matched to a winget source.",
+-        "Not tracked" => "winget can't match this app to a package source, so it can't tell whether a newer version exists.",
++        "Software_StatusWindowsStore" => Loc.Get("Software_StatusWindowsStoreTooltip"),
++        "Software_StatusMsix" => Loc.Get("Software_StatusMsixTooltip"),
++        "Common_StatusNotTracked" => Loc.Get("Software_StatusNotTrackedTooltip"),
+         _ => UpdateStatusText,
+     };
+ 
+@@ -93,7 +99,7 @@ public partial class SoftwareItemViewModel : ObservableObject
+         {
+             IsBusy = true;
+             HasError = false;
+-            Status = $"Updating to {App.AvailableVersion}... (installers may open or close the app)";
++            Status = Loc.Format("Software_StatusUpdatingTo", App.AvailableVersion);
+ 
+             var result = await global::OpenDriverUpdater.App.App.SoftwareUpdates.UpdateAsync(App);
+ 
+@@ -110,13 +116,13 @@ public partial class SoftwareItemViewModel : ObservableObject
+             }
+             else
+             {
+-                Status = $"Failed: {result.Message}";
++                Status = Loc.Format("Common_StatusFailed", result.Message);
+                 HasError = true;
+             }
+         }
+         catch (Exception ex)
+         {
+-            Status = $"Failed: {ex.Message}";
++            Status = Loc.Format("Common_StatusFailed", ex.Message);
+             HasError = true;
+             global::OpenDriverUpdater.App.App.Logger.Error("Software update failed", ex);
+         }
+diff --git a/src/OpenDriverUpdater.App/ViewModels/SoftwareViewModel.cs b/src/OpenDriverUpdater.App/ViewModels/SoftwareViewModel.cs
+index 14d83f8..eb1ad30 100644
+--- a/src/OpenDriverUpdater.App/ViewModels/SoftwareViewModel.cs
++++ b/src/OpenDriverUpdater.App/ViewModels/SoftwareViewModel.cs
+@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
+ using System.Linq;
+ using CommunityToolkit.Mvvm.ComponentModel;
+ using CommunityToolkit.Mvvm.Input;
++using OpenDriverUpdater.App.Localization;
+ using OpenDriverUpdater.Core.Models;
+ 
+ namespace OpenDriverUpdater.App.ViewModels;
+@@ -53,7 +54,9 @@ public partial class SoftwareViewModel : ObservableObject
+     /// <summary>Shown after "Check for Updates" finds at least one update.</summary>
+     public bool ShowUpdateAll => !IsUpdatingAll && PendingUpdateCount > 0;
+ 
+-    public string UpdateAllText => $"Update All ({PendingUpdateCount})";
++    public string UpdateAllText => Loc.Format("Software_UpdateAllCount", PendingUpdateCount);
++
++    public string StopTooltip => Loc.Get("Common_StopTooltip");
+ 
+     private void OnItemBusyChanged(object? sender, EventArgs e)
+     {
+@@ -95,7 +98,8 @@ public partial class SoftwareViewModel : ObservableObject
+         int updated = 0, failed = 0, processed = 0;
+         try
+         {
+-            App.DiscordPresence.SetPresence($"Updating {queue.Count} apps", "Update All");
++            App.DiscordPresence.SetPresence(
++                Loc.Format("Software_DiscordUpdating", queue.Count), Loc.Get("Common_PresenceUpdateAll"));
+ 
+             foreach (var item in queue)
+             {
+@@ -105,7 +109,7 @@ public partial class SoftwareViewModel : ObservableObject
+                 // Skip anything that changed since the batch started.
+                 if (item.IsCompleted || item.IsBusy) continue;
+ 
+-                StatusMessage = $"Updating {processed} of {queue.Count}: {item.App.Name}...";
++                StatusMessage = Loc.Format("Software_StatusUpdatingItem", processed, queue.Count, item.App.Name);
+ 
+                 await item.UpdateCommand.ExecuteAsync(null);
+ 
+@@ -128,11 +132,14 @@ public partial class SoftwareViewModel : ObservableObject
+         }
+ 
+         var skipped = queue.Count - processed;
+-        var summary = $"Updated {updated} of {queue.Count} app{(queue.Count == 1 ? "" : "s")}.";
+-        if (failed > 0) summary += $" {failed} failed (see the tile for details).";
+-        if (skipped > 0) summary += $" {skipped} skipped because you pressed Stop.";
++        var summary = queue.Count == 1
++            ? Loc.Format("Software_StatusBatchSummaryOne", updated, queue.Count)
++            : Loc.Format("Software_StatusBatchSummaryMany", updated, queue.Count);
++        if (failed > 0) summary += " " + Loc.Format("Common_StatusBatchFailed", failed);
++        if (skipped > 0) summary += " " + Loc.Format("Common_StatusBatchSkipped", skipped);
+         StatusMessage = summary;
+-        App.DiscordPresence.SetPresence($"{updated} apps updated", "Ready");
++        App.DiscordPresence.SetPresence(
++            Loc.Format("Software_DiscordUpdated", updated), Loc.Get("Common_PresenceReady"));
+     }
+ 
+     [RelayCommand]
+@@ -140,7 +147,7 @@ public partial class SoftwareViewModel : ObservableObject
+     {
+         if (!IsUpdatingAll) return;
+         _stopRequested = true;
+-        StatusMessage = "Stopping after the current update finishes...";
++        StatusMessage = Loc.Get("Common_Stopping");
+     }
+ 
+     /// <summary>Lists installed apps (no update status shown, like the Devices page).</summary>
+@@ -150,14 +157,14 @@ public partial class SoftwareViewModel : ObservableObject
+         try
+         {
+             IsLoading = true;
+-            StatusMessage = "Finding installed apps...";
++            StatusMessage = Loc.Get("Software_StatusFinding");
+             var apps = await App.SoftwareUpdates.GetInstalledAppsAsync(refreshSources: false);
+             Fill(apps, isChecked: false);
+-            StatusMessage = $"{Apps.Count} installed apps found. Click \"Check for Updates\" to see which need updating.";
++            StatusMessage = Loc.Format("Software_StatusFound", Apps.Count);
+         }
+         catch (Exception ex)
+         {
+-            StatusMessage = $"Couldn't list installed apps: {ex.Message}";
++            StatusMessage = Loc.Format("Software_StatusListFailed", ex.Message);
+             App.Logger.Error("Software refresh failed", ex);
+         }
+         finally
+@@ -174,29 +181,36 @@ public partial class SoftwareViewModel : ObservableObject
+         try
+         {
+             IsLoading = true;
+-            StatusMessage = "Checking for updates... this can take a minute.";
+-            App.DiscordPresence.SetPresence("Checking for app updates...", "winget");
++            StatusMessage = Loc.Get("Software_StatusChecking");
++            App.DiscordPresence.SetPresence(Loc.Get("Software_DiscordChecking"), "winget");
+ 
+             var apps = await App.SoftwareUpdates.GetInstalledAppsAsync(refreshSources: true);
+             Fill(apps, isChecked: true);
+ 
+             var updates = Apps.Count(a => a.NeedsUpdate);
+-            var storeOrMsix = Apps.Count(a => a.UpdateStatusText is "Windows / Store" or "MSIX");
+-            var untracked = Apps.Count(a => a.UpdateStatusText == "Not tracked");
++            var storeOrMsix = Apps.Count(a => a.UpdateStatusKey is "Software_StatusWindowsStore" or "Software_StatusMsix");
++            var untracked = Apps.Count(a => a.UpdateStatusKey == "Common_StatusNotTracked");
+             var summary = updates == 0
+-                ? "All tracked apps are up to date."
+-                : $"{updates} app{(updates == 1 ? "" : "s")} need{(updates == 1 ? "s" : "")} updating.";
++                ? Loc.Get("Software_StatusAllUpToDate")
++                : updates == 1
++                    ? Loc.Format("Software_StatusUpdatesFoundOne", updates)
++                    : Loc.Format("Software_StatusUpdatesFoundMany", updates);
+             if (storeOrMsix > 0)
+-                summary += $" {storeOrMsix} Windows / Store or MSIX package{(storeOrMsix == 1 ? "" : "s")}.";
++                summary += " " + (storeOrMsix == 1
++                    ? Loc.Format("Software_StatusStoreOrMsixOne", storeOrMsix)
++                    : Loc.Format("Software_StatusStoreOrMsixMany", storeOrMsix));
+             if (untracked > 0)
+-                summary += $" {untracked} app{(untracked == 1 ? " isn't" : "s aren't")} tracked by winget.";
++                summary += " " + (untracked == 1
++                    ? Loc.Format("Software_StatusUntrackedOne", untracked)
++                    : Loc.Format("Software_StatusUntrackedMany", untracked));
+             StatusMessage = summary;
+ 
+-            App.DiscordPresence.SetPresence($"{updates} app updates found", "Ready");
++            App.DiscordPresence.SetPresence(
++                Loc.Format("Software_DiscordUpdatesFound", updates), Loc.Get("Common_PresenceReady"));
+         }
+         catch (Exception ex)
+         {
+-            StatusMessage = $"Update check failed: {ex.Message}";
++            StatusMessage = Loc.Format("Common_StatusUpdateCheckFailed", ex.Message);
+             App.Logger.Error("Software update check failed", ex);
+         }
+         finally
+diff --git a/src/OpenDriverUpdater.App/Views/DevicesPage.xaml b/src/OpenDriverUpdater.App/Views/DevicesPage.xaml
+index a6f96d4..c499390 100644
+--- a/src/OpenDriverUpdater.App/Views/DevicesPage.xaml
++++ b/src/OpenDriverUpdater.App/Views/DevicesPage.xaml
+@@ -11,15 +11,15 @@
+             <RowDefinition Height="*" />
+         </Grid.RowDefinitions>
+ 
+-        <TextBlock Grid.Row="0" Text="Detected Devices" Style="{StaticResource TitleTextBlockStyle}" />
++        <TextBlock Grid.Row="0" x:Uid="Devices_Title" Text="Detected Devices" Style="{StaticResource TitleTextBlockStyle}" />
+ 
+         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="12">
+-            <Button Content="Refresh" Command="{Binding RefreshCommand}" />
+-            <Button Content="Check for Updates" Command="{Binding CheckForUpdatesCommand}" Style="{StaticResource AccentButtonStyle}" />
++            <Button x:Uid="Common_RefreshButton" Content="Refresh" Command="{Binding RefreshCommand}" />
++            <Button x:Uid="Common_CheckUpdatesButton" Content="Check for Updates" Command="{Binding CheckForUpdatesCommand}" Style="{StaticResource AccentButtonStyle}" />
+             <Button Content="{Binding UpdateAllText}" Command="{Binding UpdateAllCommand}"
+                     Visibility="{Binding ShowUpdateAll, Converter={StaticResource BoolToVisibilityConverter}}" />
+-            <Button Content="Stop" Command="{Binding StopUpdateAllCommand}"
+-                    ToolTipService.ToolTip="Finish the current update, then stop"
++            <Button x:Uid="Common_StopButton" Content="Stop" Command="{Binding StopUpdateAllCommand}"
++                    ToolTipService.ToolTip="{Binding StopTooltip}"
+                     Visibility="{Binding IsUpdatingAll, Converter={StaticResource BoolToVisibilityConverter}}" />
+             <ProgressRing IsActive="{Binding IsLoading}" Width="24" Height="24" />
+         </StackPanel>
+@@ -52,7 +52,7 @@
+                                     <TextBlock Text="{Binding Device.Manufacturer}" Opacity="0.5" FontSize="11" />
+                                 </StackPanel>
+ 
+-                                <TextBlock Grid.Column="2" Text="{Binding Device.Class}" VerticalAlignment="Center" Opacity="0.7" FontSize="13" />
++                                <TextBlock Grid.Column="2" Text="{Binding ClassText}" VerticalAlignment="Center" Opacity="0.7" FontSize="13" />
+ 
+                                 <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                     <TextBlock Text="{Binding Device.InstalledDriverVersion}" FontSize="13" />
+@@ -62,12 +62,12 @@
+                                         <TextBlock Text="{Binding Update.Recommendation.CandidateVersion}" FontSize="13"
+                                                    Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" />
+                                     </StackPanel>
+-                                    <TextBlock Text="Version" FontSize="10" Opacity="0.4" />
++                                    <TextBlock x:Uid="Common_LabelVersion" Text="Version" FontSize="10" Opacity="0.4" />
+                                 </StackPanel>
+ 
+                                 <StackPanel Grid.Column="4" VerticalAlignment="Center">
+                                     <TextBlock Text="{Binding Device.InstalledProvider}" FontSize="13" Opacity="0.8" TextTrimming="CharacterEllipsis" />
+-                                    <TextBlock Text="Provider" FontSize="10" Opacity="0.4" />
++                                    <TextBlock x:Uid="Common_LabelProvider" Text="Provider" FontSize="10" Opacity="0.4" />
+                                 </StackPanel>
+ 
+                                 <!-- Update status + Install -->
+@@ -80,7 +80,7 @@
+                                         <TextBlock Text="{Binding UpdateStatusText}" FontSize="12" FontWeight="SemiBold"
+                                                    Foreground="{Binding UpdateStatusBrush, Converter={StaticResource ResourceConverter}}" />
+                                     </Border>
+-                                    <Button Content="Install" Command="{Binding Update.InstallCommand}"
++                                    <Button x:Uid="Common_InstallButton" Content="Install" Command="{Binding Update.InstallCommand}"
+                                             IsEnabled="{Binding Update.CanInstall}"
+                                             Visibility="{Binding NeedsUpdate, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                 </StackPanel>
+diff --git a/src/OpenDriverUpdater.App/Views/LogsPage.xaml b/src/OpenDriverUpdater.App/Views/LogsPage.xaml
+index 5c8f985..2df64a5 100644
+--- a/src/OpenDriverUpdater.App/Views/LogsPage.xaml
++++ b/src/OpenDriverUpdater.App/Views/LogsPage.xaml
+@@ -15,11 +15,11 @@
+             <RowDefinition Height="*" />
+         </Grid.RowDefinitions>
+ 
+-        <TextBlock Grid.Row="0" Text="Logs" Style="{StaticResource TitleTextBlockStyle}" />
++        <TextBlock Grid.Row="0" x:Uid="Logs_Title" Text="Logs" Style="{StaticResource TitleTextBlockStyle}" />
+ 
+         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="12">
+-            <Button Content="Refresh" Command="{Binding RefreshCommand}" />
+-            <Button Content="Open Log Folder" Command="{Binding OpenLogFolderCommand}" />
++            <Button x:Uid="Common_RefreshButton" Content="Refresh" Command="{Binding RefreshCommand}" />
++            <Button x:Uid="Logs_OpenFolderButton" Content="Open Log Folder" Command="{Binding OpenLogFolderCommand}" />
+         </StackPanel>
+ 
+         <ListView Grid.Row="2" ItemsSource="{Binding LogEntries}" SelectionMode="None" FontFamily="Cascadia Code, Consolas">
+diff --git a/src/OpenDriverUpdater.App/Views/RegistryPage.xaml b/src/OpenDriverUpdater.App/Views/RegistryPage.xaml
+index 90639de..f771db0 100644
+--- a/src/OpenDriverUpdater.App/Views/RegistryPage.xaml
++++ b/src/OpenDriverUpdater.App/Views/RegistryPage.xaml
+@@ -12,14 +12,14 @@
+             <RowDefinition Height="*" />
+         </Grid.RowDefinitions>
+ 
+-        <TextBlock Grid.Row="0" Text="Registry Report" Style="{StaticResource TitleTextBlockStyle}" />
++        <TextBlock Grid.Row="0" x:Uid="Registry_Title" Text="Registry Report" Style="{StaticResource TitleTextBlockStyle}" />
+ 
+-        <InfoBar Grid.Row="1" IsOpen="True" IsClosable="False" Severity="Informational"
++        <InfoBar Grid.Row="1" x:Uid="Registry_InfoBar" IsOpen="True" IsClosable="False" Severity="Informational"
+                  Title="Read-only"
+                  Message="This page only reads the registry and never changes it. It lists startup programs and installed programs that point to files that no longer exist. Fix them in Windows Settings rather than by editing the registry." />
+ 
+         <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="12">
+-            <Button Content="Scan" Command="{Binding ScanCommand}" Style="{StaticResource AccentButtonStyle}" />
++            <Button x:Uid="Registry_ScanButton" Content="Scan" Command="{Binding ScanCommand}" Style="{StaticResource AccentButtonStyle}" />
+             <ProgressRing IsActive="{Binding IsLoading}" Width="24" Height="24" />
+         </StackPanel>
+ 
+@@ -49,13 +49,13 @@
+ 
+                                 <StackPanel>
+                                     <TextBlock Text="{Binding MissingPath}" FontSize="13" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+-                                    <TextBlock Text="Missing file" FontSize="10" Opacity="0.4" />
++                                    <TextBlock x:Uid="Registry_MissingFileLabel" Text="Missing file" FontSize="10" Opacity="0.4" />
+                                 </StackPanel>
+ 
+                                 <StackPanel>
+                                     <TextBlock Text="{Binding KeyPath}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                     <TextBlock Text="{Binding ValueText}" FontSize="11" Opacity="0.6" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+-                                    <TextBlock Text="Registry location" FontSize="10" Opacity="0.4" />
++                                    <TextBlock x:Uid="Registry_LocationLabel" Text="Registry location" FontSize="10" Opacity="0.4" />
+                                 </StackPanel>
+ 
+                                 <TextBlock Text="{Binding Advice}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+@@ -64,10 +64,10 @@
+                             <StackPanel Grid.Column="2" Spacing="8" VerticalAlignment="Top" HorizontalAlignment="Right" MinWidth="180">
+                                 <Border CornerRadius="10" Padding="10,3" HorizontalAlignment="Right"
+                                         BorderThickness="1" BorderBrush="{StaticResource WarningBrush}">
+-                                    <TextBlock Text="Missing file" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource WarningBrush}" />
++                                    <TextBlock x:Uid="Registry_MissingFileBadge" Text="Missing file" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource WarningBrush}" />
+                                 </Border>
+                                 <Button Content="{Binding SettingsButtonText}" Command="{Binding OpenSettingsCommand}" HorizontalAlignment="Stretch" />
+-                                <Button Content="Copy registry path" Command="{Binding CopyRegistryPathCommand}" HorizontalAlignment="Stretch" />
++                                <Button x:Uid="Registry_CopyPathButton" Content="Copy registry path" Command="{Binding CopyRegistryPathCommand}" HorizontalAlignment="Stretch" />
+                                 <TextBlock Text="{Binding CopyFeedback}" FontSize="11" Opacity="0.6" HorizontalAlignment="Right" />
+                             </StackPanel>
+                         </Grid>
+diff --git a/src/OpenDriverUpdater.App/Views/SettingsPage.xaml b/src/OpenDriverUpdater.App/Views/SettingsPage.xaml
+index 890b210..f657284 100644
+--- a/src/OpenDriverUpdater.App/Views/SettingsPage.xaml
++++ b/src/OpenDriverUpdater.App/Views/SettingsPage.xaml
+@@ -10,12 +10,12 @@
+ 
+ 	<ScrollViewer Padding="32">
+ 		<StackPanel Spacing="24" MaxWidth="600">
+-			<TextBlock Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
++			<TextBlock x:Uid="Settings_Title" Text="Settings" Style="{StaticResource TitleTextBlockStyle}" />
+ 
+ 			<!-- Source Priorities -->
+ 			<StackPanel Spacing="8">
+-				<TextBlock Text="Driver Source Priorities" Style="{StaticResource SubtitleTextBlockStyle}" />
+-				<ToggleSwitch Header="Microsoft Update Catalog" IsOn="{Binding MicrosoftCatalogEnabled, Mode=TwoWay}" />
++				<TextBlock x:Uid="Settings_SourcePriorities" Text="Driver Source Priorities" Style="{StaticResource SubtitleTextBlockStyle}" />
++				<ToggleSwitch x:Uid="Settings_MicrosoftCatalog" Header="Microsoft Update Catalog" IsOn="{Binding MicrosoftCatalogEnabled, Mode=TwoWay}" />
+ 				<ToggleSwitch Header="Intel" IsOn="{Binding IntelEnabled, Mode=TwoWay}" />
+ 				<ToggleSwitch Header="AMD" IsOn="{Binding AmdEnabled, Mode=TwoWay}" />
+ 				<ToggleSwitch Header="NVIDIA" IsOn="{Binding NvidiaEnabled, Mode=TwoWay}" />
+@@ -23,15 +23,15 @@
+ 
+ 			<!-- Cache -->
+ 			<StackPanel Spacing="8">
+-				<TextBlock Text="Cache" Style="{StaticResource SubtitleTextBlockStyle}" />
+-				<Button Content="Clear Cache" Command="{Binding ClearCacheCommand}" />
++				<TextBlock x:Uid="Settings_Cache" Text="Cache" Style="{StaticResource SubtitleTextBlockStyle}" />
++				<Button x:Uid="Settings_ClearCacheButton" Content="Clear Cache" Command="{Binding ClearCacheCommand}" />
+ 			</StackPanel>
+ 
+ 			<!-- About -->
+ 			<StackPanel Spacing="4">
+-				<TextBlock Text="About" Style="{StaticResource SubtitleTextBlockStyle}" />
++				<TextBlock x:Uid="Settings_About" Text="About" Style="{StaticResource SubtitleTextBlockStyle}" />
+ 				<TextBlock x:Name="VersionText" Opacity="0.6" />
+-				<TextBlock Text="MIT License — Open Source" Opacity="0.4" />
++				<TextBlock x:Uid="Settings_License" Text="MIT License — Open Source" Opacity="0.4" />
+ 			</StackPanel>
+ 		</StackPanel>
+ 	</ScrollViewer>
+diff --git a/src/OpenDriverUpdater.App/Views/SoftwarePage.xaml b/src/OpenDriverUpdater.App/Views/SoftwarePage.xaml
+index 6cd6e13..0db2201 100644
+--- a/src/OpenDriverUpdater.App/Views/SoftwarePage.xaml
++++ b/src/OpenDriverUpdater.App/Views/SoftwarePage.xaml
+@@ -11,15 +11,15 @@
+             <RowDefinition Height="*" />
+         </Grid.RowDefinitions>
+ 
+-        <TextBlock Grid.Row="0" Text="Installed Software" Style="{StaticResource TitleTextBlockStyle}" />
++        <TextBlock Grid.Row="0" x:Uid="Software_Title" Text="Installed Software" Style="{StaticResource TitleTextBlockStyle}" />
+ 
+         <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="12">
+-            <Button Content="Refresh" Command="{Binding RefreshCommand}" />
+-            <Button Content="Check for Updates" Command="{Binding CheckForUpdatesCommand}" Style="{StaticResource AccentButtonStyle}" />
++            <Button x:Uid="Common_RefreshButton" Content="Refresh" Command="{Binding RefreshCommand}" />
++            <Button x:Uid="Common_CheckUpdatesButton" Content="Check for Updates" Command="{Binding CheckForUpdatesCommand}" Style="{StaticResource AccentButtonStyle}" />
+             <Button Content="{Binding UpdateAllText}" Command="{Binding UpdateAllCommand}"
+                     Visibility="{Binding ShowUpdateAll, Converter={StaticResource BoolToVisibilityConverter}}" />
+-            <Button Content="Stop" Command="{Binding StopUpdateAllCommand}"
+-                    ToolTipService.ToolTip="Finish the current update, then stop"
++            <Button x:Uid="Common_StopButton" Content="Stop" Command="{Binding StopUpdateAllCommand}"
++                    ToolTipService.ToolTip="{Binding StopTooltip}"
+                     Visibility="{Binding IsUpdatingAll, Converter={StaticResource BoolToVisibilityConverter}}" />
+             <ProgressRing IsActive="{Binding IsLoading}" Width="24" Height="24" />
+         </StackPanel>
+@@ -59,12 +59,12 @@
+                                                    Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold"
+                                                    Visibility="{Binding NeedsUpdate, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                     </StackPanel>
+-                                    <TextBlock Text="Version" FontSize="10" Opacity="0.4" />
++                                    <TextBlock x:Uid="Common_LabelVersion" Text="Version" FontSize="10" Opacity="0.4" />
+                                 </StackPanel>
+ 
+                                 <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                     <TextBlock Text="{Binding SourceText}" FontSize="13" Opacity="0.8" />
+-                                    <TextBlock Text="Source" FontSize="10" Opacity="0.4" />
++                                    <TextBlock x:Uid="Common_LabelSource" Text="Source" FontSize="10" Opacity="0.4" />
+                                 </StackPanel>
+ 
+                                 <!-- Update status + Update button -->
+@@ -77,7 +77,7 @@
+                                         <TextBlock Text="{Binding UpdateStatusText}" FontSize="12" FontWeight="SemiBold"
+                                                    Foreground="{Binding UpdateStatusBrush, Converter={StaticResource ResourceConverter}}" />
+                                     </Border>
+-                                    <Button Content="Update" Command="{Binding UpdateCommand}"
++                                    <Button x:Uid="Software_UpdateButton" Content="Update" Command="{Binding UpdateCommand}"
+                                             Visibility="{Binding NeedsUpdate, Converter={StaticResource BoolToVisibilityConverter}}" />
+                                 </StackPanel>
+                             </Grid>

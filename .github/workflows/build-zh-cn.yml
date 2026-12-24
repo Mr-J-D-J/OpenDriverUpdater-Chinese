@@ -1,0 +1,181 @@
+name: Build (manual, zh-CN)
+
+# 仅手动触发：GitHub 仓库页面 -> Actions -> "Build (manual, zh-CN)" -> Run workflow
+# 推送代码、创建 PR 都不会自动构建。
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：同时创建 GitHub Release 的标签，例如 v0.1.0-zh.1；留空只构建并上传 Actions 产物'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build_windows:
+    name: Build (Windows, zh-CN)
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 11.0.x
+
+    - name: Apply zh-CN localization (non-invasive, build workspace only)
+      shell: pwsh
+      run: ./tools/l10n/apply-l10n.ps1 -WorkDir .
+
+    - name: Restore
+      run: dotnet restore OpenDriverUpdater.sln
+
+    - name: Build
+      run: dotnet build OpenDriverUpdater.sln -c Release --no-restore
+
+    - name: Test
+      run: dotnet test OpenDriverUpdater.sln -c Release --no-build --verbosity normal
+
+    - name: Publish App (Windows)
+      # 目录发布（非单文件），这样 .pri 和 Assets 会放在 OpenDriverUpdater.exe 旁边，
+      # 界面才能加载中文资源。
+      run: |
+        dotnet publish src/OpenDriverUpdater.App/OpenDriverUpdater.App.csproj -c Release -r win-x64 --self-contained true -o ./publish/win-app
+
+    - name: Check published resources and package Windows App
+      shell: pwsh
+      run: |
+        $publishDir = './publish/win-app'
+        Write-Host 'Published files:'
+        Get-ChildItem $publishDir | Select-Object Name, Length | Format-Table -AutoSize
+
+        # WinUI 3 单项目工具链生成的是 <AssemblyName>.pri（这里为 OpenDriverUpdater.pri）。
+        # 部分场景会查找 resources.pri，所以统一再复制一份同名文件，两种文件名都保留。
+        $pri = @('OpenDriverUpdater.pri', 'resources.pri') |
+          ForEach-Object { Join-Path $publishDir $_ } |
+          Where-Object { Test-Path $_ } |
+          Select-Object -First 1
+        if (-not $pri) {
+          throw "App .pri file (OpenDriverUpdater.pri / resources.pri) was not generated. Localization resources are missing from the publish output."
+        }
+        $resourcesPri = Join-Path $publishDir 'resources.pri'
+        if ($pri -ne $resourcesPri) {
+          Copy-Item -LiteralPath $pri -Destination $resourcesPri -Force
+        }
+
+        # 导出 .pri 索引，确认中文资源已打包进去。
+        $makepri = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makepri.exe" -ErrorAction SilentlyContinue |
+          Sort-Object FullName -Descending | Select-Object -First 1
+        if ($makepri) {
+          $dump = Join-Path $env:RUNNER_TEMP 'resources.pri.xml'
+          & $makepri.FullName dump /if $pri /of $dump /o | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "makepri dump failed" }
+          if (-not (Select-String -Path $dump -Pattern 'zh-CN' -SimpleMatch -Quiet)) {
+            throw "zh-CN resources were not found in $pri"
+          }
+          if (-not (Select-String -Path $dump -Pattern 'Devices_StatusScanning' -SimpleMatch -Quiet)) {
+            throw "App string resources (Devices_StatusScanning) were not found in $pri"
+          }
+          Write-Host "$pri contains the zh-CN string resources."
+        }
+        else {
+          Write-Host '::warning::makepri.exe not found; skipping PRI content check.'
+        }
+
+        Compress-Archive -Path (Join-Path $publishDir '*') -DestinationPath './publish/OpenDriverUpdater-zh-CN-win-x64.zip' -Force
+
+    - name: Upload Windows App Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: OpenDriverUpdater-Windows
+        path: ./publish/OpenDriverUpdater-zh-CN-win-x64.zip
+        if-no-files-found: error
+
+  build_linux:
+    name: Build (Linux CLI)
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 11.0.x
+    - name: Restore Linux-buildable projects
+      # WinUI App 和 net11.0-windows 目标的 Infrastructure.Tests 无法在 Linux 上构建，
+      # 所以这里显式还原可构建的项目。
+      run: |
+        dotnet restore src/OpenDriverUpdater.Core/OpenDriverUpdater.Core.csproj
+        dotnet restore src/OpenDriverUpdater.Infrastructure/OpenDriverUpdater.Infrastructure.csproj -p:TargetFrameworks=net11.0
+        dotnet restore src/OpenDriverUpdater.Cli/OpenDriverUpdater.Cli.csproj -p:TargetFrameworks=net11.0
+        dotnet restore tests/OpenDriverUpdater.Core.Tests/OpenDriverUpdater.Core.Tests.csproj
+    - name: Build Infrastructure (net11.0)
+      run: dotnet build src/OpenDriverUpdater.Infrastructure/OpenDriverUpdater.Infrastructure.csproj -c Release -f net11.0 --no-restore
+    - name: Build CLI (net11.0)
+      run: dotnet build src/OpenDriverUpdater.Cli/OpenDriverUpdater.Cli.csproj -c Release -f net11.0 --no-restore
+    - name: Test Core
+      run: dotnet test tests/OpenDriverUpdater.Core.Tests/OpenDriverUpdater.Core.Tests.csproj -c Release --no-restore --verbosity normal
+    - name: Publish CLI (Linux)
+      run: |
+        dotnet publish src/OpenDriverUpdater.Cli/OpenDriverUpdater.Cli.csproj -c Release -f net11.0 -r linux-x64 --self-contained true -p:PublishSingleFile=true -o ./publish/linux-cli
+    - name: Upload Linux CLI Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: OpenDriverUpdater-Linux
+        path: ./publish/linux-cli/odu
+
+  # 可选：Run workflow 时填写 release_tag 才会执行，创建（或更新）对应的 GitHub Release。
+  # 每次发布都会附带 SHA256SUMS.txt。构建未做代码签名，因此默认标记为 prerelease。
+  create_release:
+    name: Create GitHub Release (optional)
+    needs: [build_windows, build_linux]
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.release_tag }}
+    steps:
+    - name: Download artifacts
+      uses: actions/download-artifact@v4
+      with:
+        path: dist
+
+    - name: Prepare release assets
+      run: |
+        set -euo pipefail
+        mkdir -p release
+
+        cp "dist/OpenDriverUpdater-Windows/OpenDriverUpdater-zh-CN-win-x64.zip" "release/OpenDriverUpdater-${TAG}-win-x64-zh-CN.zip"
+
+        # upload-artifact 会丢失可执行权限，在 tar.gz 里恢复。
+        chmod +x dist/OpenDriverUpdater-Linux/odu
+        tar -czf "release/odu-${TAG}-linux-x64.tar.gz" -C dist/OpenDriverUpdater-Linux odu
+
+        cd release
+        sha256sum * > SHA256SUMS.txt
+        cat SHA256SUMS.txt
+
+    - name: Create or update GitHub Release
+      run: |
+        set -euo pipefail
+
+        NOTE="校验方法：将下载文件的 SHA256 与 SHA256SUMS.txt 中的值进行比对。"$'\n\n'"⚠️ 此版本未进行代码签名（alpha），Windows SmartScreen 可能会显示警告。"
+
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          gh release upload "$TAG" release/* --clobber
+        else
+          gh release create "$TAG" release/* \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes \
+            --notes "$NOTE" \
+            --prerelease
+        fi
